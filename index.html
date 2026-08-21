@@ -1,12 +1,521 @@
 <!DOCTYPE html>
-<html>
+<html lang="fr">
 <head>
-    <title>Bonjour</title>
+<meta charset="UTF-8">
+<title>Stargazer — étude en particules</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #020202;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+  .hint {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255,255,255,0.2);
+    font-family: 'Segoe UI', sans-serif;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    pointer-events: none;
+    user-select: none;
+    transition: opacity 1.2s ease;
+  }
+  .signature {
+    position: fixed;
+    top: 16px;
+    left: 20px;
+    color: rgba(255, 190, 215, 0.22);
+    font-family: 'Georgia', serif;
+    font-style: italic;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    pointer-events: none;
+    user-select: none;
+  }
+  .loading {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255,255,255,0.3);
+    font-family: 'Segoe UI', sans-serif;
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    background: #020202;
+    z-index: 10;
+    transition: opacity 0.6s ease;
+  }
+</style>
 </head>
-<body style="background-color: pink; text-align: center;">
+<body>
+<canvas id="c"></canvas>
+<div class="signature">Lilium 'Stargazer' · étude en particules</div>
+<div class="hint" id="hint">bouge la souris · clique pour disperser</div>
+<div class="loading" id="loading">préparation des particules…</div>
 
-    <h1>Bonjour 🌸</h1>
-    <p>Bienvenue sur ma page !</p>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
 
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function smoothstep(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+
+// ===================================================================
+// UNE SEULE FLEUR, VUE DE FACE, TRÈS DÉTAILLÉE — 6 tépales (stargazer lily)
+// Géométrie inchangée : chaque tépale part du centre, s'élargit, puis se
+// recourbe fortement vers l'arrière à la pointe. Un tépale s'enroule
+// complètement en spirale comme sur la référence.
+// ===================================================================
+
+const TEPAL_COUNT = 6;
+
+const tepalConfigs = [
+  { angle: -100, curl: 1.15, spiral: true,  lenMul: 1.05 },
+  { angle: -35,  curl: 0.85, spiral: false, lenMul: 1.0 },
+  { angle: 20,   curl: 1.0,  spiral: false, lenMul: 0.95 },
+  { angle: 75,   curl: 1.3,  spiral: true,  lenMul: 1.1 },
+  { angle: 140,  curl: 0.9,  spiral: false, lenMul: 1.0 },
+  { angle: -160, curl: 1.05, spiral: false, lenMul: 1.0 },
+].map(c => ({ ...c, angle: c.angle * Math.PI / 180 }));
+
+const LENGTH = 340;
+
+function tepalPoint(cfg) {
+  const t = Math.pow(Math.random(), 0.45); // 0 = base au centre, 1 = extrémité
+  const length = LENGTH * cfg.lenMul;
+
+  const widthProfile = Math.pow(Math.sin(clamp(t, 0, 1) * Math.PI), 0.85);
+  const maxWidth = 92;
+  const w = rand(-1, 1) * widthProfile * maxWidth;
+
+  const bendT = Math.pow(t, 2.2);
+  let curlAmount = bendT * cfg.curl;
+
+  let spiralOffset = { x: 0, y: 0 };
+  if (cfg.spiral && t > 0.8) {
+    const st = (t - 0.8) / 0.2;
+    const spiralAngle = st * Math.PI * 2.2;
+    const spiralR = (1 - st) * 26 * st * 2.5;
+    spiralOffset = {
+      x: Math.cos(spiralAngle) * spiralR,
+      y: Math.sin(spiralAngle) * spiralR,
+    };
+    curlAmount += st * 0.6;
+  }
+
+  const r = t * length;
+  const angle = cfg.angle + (w / (r + 40)) * 0.85;
+
+  let x = Math.cos(angle) * r + spiralOffset.x;
+  let y = Math.sin(angle) * r + spiralOffset.y;
+
+  const curlLift = -curlAmount * 70;
+  y += curlLift * 0.4;
+  x += Math.cos(cfg.angle) * curlAmount * 45;
+
+  const edgeDist = Math.abs(w) / (widthProfile * maxWidth + 0.001);
+  let colorType;
+
+  if (t > 0.9 && edgeDist < 0.3) {
+    colorType = 'tipedge';
+  } else if (edgeDist > 0.78) {
+    colorType = 'edge';
+  } else if (t < 0.22) {
+    colorType = 'throat';
+  } else {
+    const depth = 1 - t * 0.5 - edgeDist * 0.3;
+    colorType = depth > 0.45 ? 'deepMagenta' : 'pink';
+  }
+
+  const nearMidrib = edgeDist < 0.35;
+  const speckleChance = nearMidrib
+    ? lerp(0.22, 0.02, t)
+    : lerp(0.1, 0.005, t);
+  if (t > 0.08 && t < 0.85 && Math.random() < speckleChance) {
+    colorType = 'speckle';
+  }
+
+  if (edgeDist < 0.06 && t > 0.15 && Math.random() < 0.4) {
+    colorType = 'midrib';
+  }
+
+  return { x, y, colorType, t };
+}
+
+function stamenPoint(index, isPistil) {
+  const baseAngle = isPistil ? -0.15 : (-0.9 + index * 0.32);
+  const len = isPistil ? 205 : rand(150, 195);
+  const t = Math.random();
+  const arc = Math.pow(t, 1.6) * 40;
+  const dist = t * len;
+
+  const x = Math.cos(baseAngle) * dist * 0.55 + Math.sin(t * 2) * 4;
+  const y = -dist * 0.9 + arc * 0.3 - t * 10;
+
+  let colorType = 'filament';
+  if (isPistil) {
+    colorType = t > 0.88 ? 'pistilTip' : 'filamentGreen';
+  } else if (t > 0.82) {
+    colorType = Math.random() < 0.5 ? 'antherOrange' : 'antherYellow';
+  } else if (t < 0.15) {
+    colorType = 'filamentGreen';
+  }
+  return { x, y, colorType };
+}
+
+// ===================================================================
+// Allocation des particules
+// ===================================================================
+const NUM_PARTICLES = 15000;
+
+function pickTarget() {
+  const r = Math.random();
+  if (r < 0.87) {
+    const cfg = tepalConfigs[Math.floor(Math.random() * tepalConfigs.length)];
+    return tepalPoint(cfg);
+  } else if (r < 0.95) {
+    const isPistil = Math.random() < 0.14;
+    return stamenPoint(Math.floor(Math.random() * 6), isPistil);
+  } else {
+    const t = Math.random();
+    return { x: rand(-4, 4) + Math.sin(t * 3) * 3, y: 40 + t * 90, colorType: 'stem' };
+  }
+}
+
+const palette = {
+  deepMagenta: [[196, 20, 90], [176, 15, 78], [214, 30, 100], [160, 12, 68]],
+  pink:        [[232, 70, 140], [244, 110, 165], [225, 90, 150]],
+  edge:        [[250, 190, 210], [255, 215, 225], [245, 170, 200]],
+  tipedge:     [[255, 235, 240], [255, 220, 230]],
+  throat:      [[210, 205, 90], [180, 190, 70], [225, 220, 130]],
+  speckle:     [[90, 15, 35], [70, 10, 28], [110, 20, 40]],
+  midrib:      [[255, 225, 235], [250, 200, 220]],
+  filament:    [[230, 150, 70]],
+  filamentGreen: [[190, 200, 110], [170, 190, 90]],
+  antherOrange: [[190, 90, 30], [170, 75, 25]],
+  antherYellow: [[225, 175, 50], [210, 160, 40]],
+  pistilTip:   [[235, 225, 200]],
+  stem:        [[90, 120, 55], [70, 100, 45]],
+};
+
+function colorFor(type) {
+  const arr = palette[type] || palette.pink;
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+// ===================================================================
+// Champ de vent — bruit fractal fluide (fBm sur un noise sinusoïdal),
+// dérive directionnelle lente, propagation en onde, et vortex subtils.
+// Tout est pré-calculé au maximum pour rester léger dans la boucle.
+// ===================================================================
+
+function noise2(x, y) {
+  return Math.sin(x * 1.7 + Math.cos(y * 1.3)) * Math.cos(y * 2.1 - x * 0.7);
+}
+
+function fbm(x, y, t) {
+  let n = noise2(x * 0.006 + t * 0.55, y * 0.006 - t * 0.4);
+  n += 0.5 * noise2(x * 0.015 - t * 0.9, y * 0.015 + t * 0.5);
+  n += 0.25 * noise2(x * 0.032 + t * 1.25, y * 0.032 - t * 0.75);
+  return n / 1.75;
+}
+
+// deux vortex très doux qui dérivent lentement autour du cœur de la fleur
+const vortices = [
+  { baseAngle: 0.6, radius: 130, speed: 0.00021, strength: 520 },
+  { baseAngle: 3.9, radius: 170, speed: -0.00016, strength: 400 },
+];
+
+function windAt(x, y, time, windAngleBase, windTime) {
+  // deux échantillons de fBm décalés pour obtenir un champ vectoriel cohérent
+  let fx = fbm(x + 1000, y, windTime);
+  let fy = fbm(x, y + 1000, windTime);
+
+  // onde de propagation gauche → droite qui change lentement de direction
+  const wavePhase = x * 0.0032 - time * 0.016;
+  const waveFactor = 0.55 + 0.45 * Math.sin(wavePhase - windAngleBase * 1.6);
+
+  fx *= waveFactor;
+  fy *= waveFactor;
+
+  // dérive directionnelle globale, très douce
+  fx += Math.cos(windAngleBase) * 1.1 * waveFactor;
+  fy += Math.sin(windAngleBase) * 0.55 * waveFactor;
+
+  // vortex subtils
+  for (let i = 0; i < vortices.length; i++) {
+    const v = vortices[i];
+    const a = v.baseAngle + time * v.speed;
+    const vx = Math.cos(a) * v.radius;
+    const vy = Math.sin(a) * v.radius * 0.7;
+    const dx = x - vx, dy = y - vy;
+    const d2 = dx * dx + dy * dy + 2600;
+    fx += (-dy / d2) * v.strength;
+    fy += (dx / d2) * v.strength;
+  }
+
+  return [fx, fy];
+}
+
+class Particle {
+  constructor() { this.reset(); }
+  reset() {
+    const tgt = pickTarget();
+    this.tx = tgt.x;
+    this.ty = tgt.y;
+    this.colorType = tgt.colorType;
+    this.color = colorFor(tgt.colorType);
+
+    const a = rand(0, Math.PI * 2);
+    const r = rand(350, 1100);
+    this.x = Math.cos(a) * r;
+    this.y = Math.sin(a) * r;
+    this.vx = 0;
+    this.vy = 0;
+
+    const isFine = this.colorType === 'speckle' || this.colorType === 'midrib';
+    this.size = isFine ? rand(0.5, 1.1) : rand(0.7, 2.1);
+    this.twinkleSpeed = rand(0.012, 0.05);
+    this.twinklePhase = rand(0, Math.PI * 2);
+    this.noiseOffset = rand(0, 1000);
+    this.settleSpeed = rand(0.035, 0.07);
+
+    // profondeur virtuelle : arrière-plan / corps / premier plan
+    this.depth = rand(0.68, 1.35);
+    // sensibilité individuelle au vent (variété organique, pas d'allocation en boucle)
+    this.windSensitivity = rand(0.55, 1.45);
+    // délai de propagation de l'onde basé sur la position (gauche → droite)
+    this.wavePhaseOffset = this.tx * 0.01 + rand(-0.15, 0.15);
+    // légère dérive libre pour l'effet "poussière magique"
+    this.freeDrift = Math.random() < 0.06;
+    this.driftAngle = rand(0, Math.PI * 2);
+    this.driftRadius = rand(6, 22);
+  }
+}
+
+const particles = [];
+for (let i = 0; i < NUM_PARTICLES; i++) particles.push(new Particle());
+
+document.getElementById('loading').style.opacity = '0';
+setTimeout(() => document.getElementById('loading').remove(), 650);
+
+let mode = 'form';
+let time = 0;
+let rotation = 0;
+let mouseX = 0, mouseY = 0, targetMouseX = 0, targetMouseY = 0;
+
+// souris comme source de vent : position brute + vitesse
+let rawMouseX = null, rawMouseY = null, prevRawMouseX = null, prevRawMouseY = null;
+let mouseVelX = 0, mouseVelY = 0;
+
+window.addEventListener('mousemove', (e) => {
+  targetMouseX = (e.clientX / W - 0.5) * 2;
+  targetMouseY = (e.clientY / H - 0.5) * 2;
+  rawMouseX = e.clientX;
+  rawMouseY = e.clientY;
+  const hint = document.getElementById('hint');
+  if (hint) hint.style.opacity = '0';
+});
+window.addEventListener('touchmove', (e) => {
+  const t = e.touches[0];
+  if (!t) return;
+  targetMouseX = (t.clientX / W - 0.5) * 2;
+  targetMouseY = (t.clientY / H - 0.5) * 2;
+  rawMouseX = t.clientX;
+  rawMouseY = t.clientY;
+}, { passive: true });
+
+let scatterUntil = 0;
+let reformStart = -99999;
+canvas.addEventListener('click', () => {
+  mode = 'scatter';
+  scatterUntil = time + 100;
+  particles.forEach(p => {
+    const a = Math.atan2(p.y, p.x) + rand(-0.4, 0.4);
+    const speed = rand(4.5, 12); // dispersion plus douce, moins brutale
+    p.vx += Math.cos(a) * speed;
+    p.vy += Math.sin(a) * speed;
+  });
+});
+
+function animate() {
+  time++;
+
+  mouseX += (targetMouseX - mouseX) * 0.04;
+  mouseY += (targetMouseY - mouseY) * 0.04;
+  rotation += 0.0009;
+
+  if (mode === 'scatter' && time > scatterUntil) {
+    mode = 'form';
+    reformStart = time;
+  }
+
+  // reconstruction très élégante et progressive après la dispersion
+  let reformFactor = 1;
+  if (time - reformStart < 260) {
+    reformFactor = smoothstep((time - reformStart) / 260);
+    reformFactor = 0.12 + 0.88 * reformFactor;
+  }
+
+  // direction du vent global, qui tourne très lentement dans le temps
+  const windAngleBase = Math.sin(time * 0.00017) * 0.9 + Math.cos(time * 0.00006) * 0.4;
+  const windTime = time * 0.0016;
+
+  // respiration très subtile de la fleur (ouverture/contraction quasi imperceptible)
+  const breathScale = 1 + Math.sin(time * 0.00055) * 0.014;
+
+  // vitesse de la souris (vent local), lissée
+  if (rawMouseX !== null) {
+    if (prevRawMouseX === null) { prevRawMouseX = rawMouseX; prevRawMouseY = rawMouseY; }
+    const dvx = rawMouseX - prevRawMouseX;
+    const dvy = rawMouseY - prevRawMouseY;
+    mouseVelX += (dvx - mouseVelX) * 0.25;
+    mouseVelY += (dvy - mouseVelY) * 0.25;
+    prevRawMouseX = rawMouseX;
+    prevRawMouseY = rawMouseY;
+  } else {
+    mouseVelX *= 0.9;
+    mouseVelY *= 0.9;
+  }
+
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = 'rgba(2, 2, 2, 0.16)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  const cx = W / 2 + mouseX * 14;
+  const cy = H / 2 + mouseY * 14;
+  const scale = Math.min(W, H) / 780;
+
+  const cosR = Math.cos(rotation);
+  const sinR = Math.sin(rotation);
+
+  // position de la souris convertie dans l'espace "fleur" (non tourné)
+  const mouseFlowerX = rawMouseX !== null ? (rawMouseX - cx) / scale : null;
+  const mouseFlowerY = rawMouseX !== null ? (rawMouseY - cy) / scale : null;
+  const mouseWindRadius = 220;
+  const mouseWindRadius2 = mouseWindRadius * mouseWindRadius;
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+
+    if (mode === 'form') {
+      let bx = p.tx * breathScale;
+      let by = p.ty * breathScale;
+      const rx = bx * cosR - by * sinR;
+      const ry = bx * sinR + by * cosR;
+
+      // onde de vent qui traverse la fleur, avec léger délai selon la position
+      const localWaveTime = windTime - p.wavePhaseOffset;
+      const [wfx, wfy] = windAt(p.tx, p.ty, time, windAngleBase, localWaveTime);
+
+      const depthDrift = lerp(0.55, 1.25, (p.depth - 0.68) / 0.67);
+      const driftAmount = 0.010 * p.windSensitivity * depthDrift;
+
+      let driftX = wfx * driftAmount;
+      let driftY = wfy * driftAmount;
+
+      // quelques particules "libres" flottent légèrement autour de leur point, comme de la poussière magique
+      if (p.freeDrift) {
+        p.driftAngle += 0.004 + p.windSensitivity * 0.001;
+        driftX += Math.cos(p.driftAngle) * p.driftRadius * 0.12;
+        driftY += Math.sin(p.driftAngle) * p.driftRadius * 0.12;
+      }
+
+      let targetX = rx + driftX;
+      let targetY = ry + driftY;
+
+      // la souris agit comme une source de vent locale (radial + directionnel)
+      if (mouseFlowerX !== null) {
+        const mdx = p.x - mouseFlowerX;
+        const mdy = p.y - mouseFlowerY;
+        const d2 = mdx * mdx + mdy * mdy;
+        if (d2 < mouseWindRadius2) {
+          const falloff = 1 - Math.sqrt(d2) / mouseWindRadius;
+          const push = falloff * falloff * 0.55;
+          p.vx += mouseVelX * push * 0.06;
+          p.vy += mouseVelY * push * 0.06;
+        }
+      }
+
+      const dx = targetX - p.x;
+      const dy = targetY - p.y;
+
+      const settle = p.settleSpeed * reformFactor;
+      p.vx += dx * settle * 0.075;
+      p.vy += dy * settle * 0.075;
+      p.vx *= 0.87;
+      p.vy *= 0.87;
+    } else {
+      p.vx *= 0.975;
+      p.vy *= 0.975;
+      p.vy += 0.012;
+    }
+
+    p.x += p.vx;
+    p.y += p.vy;
+
+    const px = p.x * p.depth;
+    const py = p.y * p.depth;
+    const screenX = cx + px * scale;
+    const screenY = cy + py * scale;
+
+    if (screenX < -20 || screenX > W + 20 || screenY < -20 || screenY > H + 20) continue;
+
+    p.twinklePhase += p.twinkleSpeed;
+    const twinkle = 0.5 + Math.sin(p.twinklePhase) * 0.5;
+
+    const [r, g, b] = p.color;
+    const baseAlpha =
+      (p.colorType === 'speckle') ? 0.9 :
+      (p.colorType === 'antherOrange' || p.colorType === 'antherYellow') ? 0.9 :
+      (p.colorType === 'stem') ? 0.5 :
+      0.72;
+    const depthAlpha = lerp(0.72, 1.05, (p.depth - 0.68) / 0.67);
+    const alpha = baseAlpha * depthAlpha * (0.55 + twinkle * 0.45);
+
+    ctx.beginPath();
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    ctx.arc(screenX, screenY, p.size * scale * p.depth, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (twinkle > 0.86 && p.colorType !== 'stem' && p.colorType !== 'speckle') {
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.13})`;
+      ctx.arc(screenX, screenY, p.size * scale * p.depth * 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  requestAnimationFrame(animate);
+}
+
+animate();
+</script>
 </body>
 </html>
